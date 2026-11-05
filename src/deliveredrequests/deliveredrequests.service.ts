@@ -8,10 +8,27 @@ import { Model, Types } from "mongoose"
 import { DeliveredRequest } from "../database/mongoose/schemas/DeliveredRequest"
 import { StorageItem } from "../database/mongoose/schemas/StorageItem"
 import { DeliveredRequestDto } from "./dto/deliveredrequests.dto"
-import { startOfDay, endOfDay } from "date-fns"
+import { endOfDay, startOfDay } from "date-fns"
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz"
+import * as ExcelJS from "exceljs"
 import { StorageLogsService } from "../storagelogs/storagelogs.service"
 import { NotificationsService } from "../notifications/notifications.service"
 import { NotificationDto } from "../notifications/dto/notifications.dto"
+
+type ExportAggregate = {
+  itemId: string
+  code: string
+  name: string
+  quantity: number
+  requestCount: number
+}
+
+type DailyExportAggregate = ExportAggregate & {
+  dateKey: string
+  dateLabel: string
+}
+
+const DELIVERED_REQUEST_TIME_ZONE = "Asia/Ho_Chi_Minh"
 
 @Injectable()
 export class DeliveredRequestsService {
@@ -23,6 +40,85 @@ export class DeliveredRequestsService {
     private readonly storageLogsService: StorageLogsService,
     private readonly notificationsService: NotificationsService
   ) {}
+
+  private parseExportDate(value: string, fieldName: string): string {
+    const rawValue = value.trim()
+    if (!rawValue) {
+      throw new BadRequestException(`${fieldName} không hợp lệ`)
+    }
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawValue)) {
+      const businessDate = fromZonedTime(
+        `${rawValue}T00:00:00`,
+        DELIVERED_REQUEST_TIME_ZONE
+      )
+
+      if (
+        Number.isNaN(businessDate.getTime()) ||
+        formatInTimeZone(
+          businessDate,
+          DELIVERED_REQUEST_TIME_ZONE,
+          "yyyy-MM-dd"
+        ) !== rawValue
+      ) {
+        throw new BadRequestException(`${fieldName} không hợp lệ`)
+      }
+
+      return rawValue
+    }
+
+    const hasExplicitTimeZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawValue)
+    const parsedDate = hasExplicitTimeZone
+      ? new Date(rawValue)
+      : fromZonedTime(rawValue, DELIVERED_REQUEST_TIME_ZONE)
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw new BadRequestException(`${fieldName} không hợp lệ`)
+    }
+
+    return formatInTimeZone(
+      parsedDate,
+      DELIVERED_REQUEST_TIME_ZONE,
+      "yyyy-MM-dd"
+    )
+  }
+
+  private getExportDateRange(startDate?: string, endDate?: string): {
+    start?: Date
+    end?: Date
+    startKey?: string
+    endKey?: string
+  } {
+    const startKey = startDate
+      ? this.parseExportDate(startDate, "Ngày bắt đầu")
+      : undefined
+    const endKey = endDate
+      ? this.parseExportDate(endDate, "Ngày kết thúc")
+      : undefined
+
+    if (startKey && endKey && startKey > endKey) {
+      throw new BadRequestException(
+        "Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc"
+      )
+    }
+
+    return {
+      start: startKey
+        ? fromZonedTime(
+            `${startKey}T00:00:00`,
+            DELIVERED_REQUEST_TIME_ZONE
+          )
+        : undefined,
+      end: endKey
+        ? fromZonedTime(
+            `${endKey}T23:59:59.999`,
+            DELIVERED_REQUEST_TIME_ZONE
+          )
+        : undefined,
+      startKey,
+      endKey
+    }
+  }
 
   async createRequest(request: DeliveredRequestDto): Promise<DeliveredRequest> {
     const start = startOfDay(new Date(request.date))
@@ -208,6 +304,313 @@ export class DeliveredRequestsService {
       console.error(error)
       throw new InternalServerErrorException("Internal server error")
     }
+  }
+
+  async exportRequestsXlsx(
+    channelId?: string,
+    startDate?: string,
+    endDate?: string
+  ): Promise<Buffer> {
+    const query: any = {}
+    const dateRange = this.getExportDateRange(startDate, endDate)
+
+    if (channelId) query.channel = channelId
+
+    if (dateRange.start && dateRange.end) {
+      query.date = { $gte: dateRange.start, $lte: dateRange.end }
+    } else if (dateRange.start) {
+      query.date = { $gte: dateRange.start }
+    } else if (dateRange.end) {
+      query.date = { $lte: dateRange.end }
+    }
+
+    const requests = await this.deliveredRequestModel
+      .find(query)
+      .sort({ date: 1 })
+      .lean()
+      .exec()
+
+    const itemIds = [
+      ...new Set(
+        requests.flatMap((request) =>
+          (request.items || []).map((item) => item._id.toString())
+        )
+      )
+    ]
+    const storageItems = itemIds.length
+      ? await this.storageItemModel
+          .find({ _id: { $in: itemIds } })
+          .select("_id code name")
+          .lean()
+          .exec()
+      : []
+    const itemCatalog = new Map(
+      storageItems.map((item) => [
+        item._id.toString(),
+        { code: item.code, name: item.name }
+      ])
+    )
+
+    const summaryMap = new Map<string, ExportAggregate>()
+    const dailyMap = new Map<string, DailyExportAggregate>()
+    let totalQuantity = 0
+
+    for (const request of requests) {
+      const requestDate = new Date(request.date)
+      const dateKey = formatInTimeZone(
+        requestDate,
+        DELIVERED_REQUEST_TIME_ZONE,
+        "yyyy-MM-dd"
+      )
+      const dateLabel = formatInTimeZone(
+        requestDate,
+        DELIVERED_REQUEST_TIME_ZONE,
+        "dd/MM/yyyy"
+      )
+      const itemIdsInRequest = new Set<string>()
+
+      for (const requestItem of request.items || []) {
+        const itemId = requestItem._id.toString()
+        const quantity = Number(requestItem.quantity) || 0
+        const item = itemCatalog.get(itemId)
+        const itemInfo = {
+          itemId,
+          code: item?.code || itemId,
+          name: item?.name || "Không xác định"
+        }
+
+        itemIdsInRequest.add(itemId)
+        totalQuantity += quantity
+
+        const summary = summaryMap.get(itemId) || {
+          ...itemInfo,
+          quantity: 0,
+          requestCount: 0
+        }
+        summary.quantity += quantity
+        summaryMap.set(itemId, summary)
+
+        const dailyKey = `${dateKey}:${itemId}`
+        const daily = dailyMap.get(dailyKey) || {
+          ...itemInfo,
+          dateKey,
+          dateLabel,
+          quantity: 0,
+          requestCount: 0
+        }
+        daily.quantity += quantity
+        dailyMap.set(dailyKey, daily)
+      }
+
+      for (const itemId of itemIdsInRequest) {
+        const summary = summaryMap.get(itemId)
+        if (summary) summary.requestCount += 1
+
+        const daily = dailyMap.get(`${dateKey}:${itemId}`)
+        if (daily) daily.requestCount += 1
+      }
+    }
+
+    const summaryRows = Array.from(summaryMap.values()).sort(
+      (left, right) =>
+        left.code.localeCompare(right.code, "vi") ||
+        left.name.localeCompare(right.name, "vi")
+    )
+    const dailyRows = Array.from(dailyMap.values()).sort(
+      (left, right) =>
+        left.dateKey.localeCompare(right.dateKey) ||
+        left.code.localeCompare(right.code, "vi") ||
+        left.name.localeCompare(right.name, "vi")
+    )
+
+    const workbook = new ExcelJS.Workbook()
+    workbook.creator = "MyCandy"
+    workbook.created = new Date()
+
+    const baseFont = { name: "Times New Roman", size: 11 }
+    const border = {
+      top: { style: "thin" as const, color: { argb: "FFD9E1F2" } },
+      left: { style: "thin" as const, color: { argb: "FFD9E1F2" } },
+      bottom: { style: "thin" as const, color: { argb: "FFD9E1F2" } },
+      right: { style: "thin" as const, color: { argb: "FFD9E1F2" } }
+    }
+    const headerFill = {
+      type: "pattern" as const,
+      pattern: "solid" as const,
+      fgColor: { argb: "FF4472C4" }
+    }
+    const totalFill = {
+      type: "pattern" as const,
+      pattern: "solid" as const,
+      fgColor: { argb: "FFD9EAD3" }
+    }
+
+    const styleCells = (worksheet: ExcelJS.Worksheet) => {
+      worksheet.eachRow({ includeEmpty: true }, (row) => {
+        row.eachCell({ includeEmpty: true }, (cell) => {
+          cell.font = { ...cell.font, ...baseFont }
+          cell.alignment = {
+            vertical: "middle",
+            wrapText: true,
+            ...cell.alignment
+          }
+        })
+      })
+    }
+
+    const styleTitle = (worksheet: ExcelJS.Worksheet) => {
+      const titleCell = worksheet.getCell("A1")
+      titleCell.font = { ...baseFont, size: 14, bold: true }
+      titleCell.alignment = {
+        horizontal: "center",
+        vertical: "middle"
+      }
+      worksheet.getRow(1).height = 28
+      worksheet.getRow(2).height = 22
+    }
+
+    const styleHeader = (row: ExcelJS.Row) => {
+      row.height = 24
+      row.eachCell((cell) => {
+        cell.font = { ...baseFont, bold: true, color: { argb: "FFFFFFFF" } }
+        cell.fill = headerFill
+        cell.border = border
+        cell.alignment = {
+          horizontal: "center",
+          vertical: "middle",
+          wrapText: true
+        }
+      })
+    }
+
+    const styleTotal = (row: ExcelJS.Row) => {
+      row.eachCell((cell) => {
+        cell.font = { ...baseFont, bold: true }
+        cell.fill = totalFill
+        cell.border = border
+      })
+    }
+
+    const periodStart = dateRange.startKey
+      ? dateRange.startKey.split("-").reverse().join("/")
+      : ""
+    const periodEnd = dateRange.endKey
+      ? dateRange.endKey.split("-").reverse().join("/")
+      : ""
+    const periodLabel =
+      periodStart && periodEnd
+        ? `${periodStart} - ${periodEnd}`
+        : periodStart
+          ? `Từ ${periodStart}`
+          : periodEnd
+            ? `Đến ${periodEnd}`
+            : "Tất cả thời gian"
+    const filterLabel = `Khoảng thời gian: ${periodLabel} | Kênh: ${channelId ? "Đã lọc" : "Tất cả các kênh"}`
+
+    const summarySheet = workbook.addWorksheet("Tổng hợp")
+    summarySheet.columns = [
+      { width: 8 },
+      { width: 18 },
+      { width: 38 },
+      { width: 18 },
+      { width: 14 }
+    ]
+    summarySheet.mergeCells("A1:E1")
+    summarySheet.getCell("A1").value = "BÁO CÁO TỔNG HỢP HÀNG XUẤT KHO"
+    summarySheet.mergeCells("A2:E2")
+    summarySheet.getCell("A2").value = filterLabel
+    summarySheet.addRow([
+      "Số lệnh xuất kho",
+      requests.length,
+      "Đã duyệt",
+      requests.filter((request) => request.accepted).length,
+      `Tổng số lượng: ${totalQuantity}`
+    ])
+    summarySheet.addRow([])
+    const summaryHeader = summarySheet.addRow([
+      "STT",
+      "Mã hàng",
+      "Tên mặt hàng",
+      "Tổng số lượng",
+      "Số lệnh"
+    ])
+    styleHeader(summaryHeader)
+    summaryRows.forEach((row, index) => {
+      summarySheet.addRow([
+        index + 1,
+        row.code,
+        row.name,
+        row.quantity,
+        row.requestCount
+      ])
+    })
+    if (summaryRows.length > 0) {
+      const totalRow = summarySheet.addRow([
+        "",
+        "",
+        "TỔNG CỘNG",
+        totalQuantity,
+        requests.length
+      ])
+      styleTotal(totalRow)
+    }
+    summarySheet.views = [{ state: "frozen", ySplit: 5 }]
+    summarySheet.autoFilter = {
+      from: "A5",
+      to: `E${Math.max(5, summarySheet.rowCount)}`
+    }
+    styleTitle(summarySheet)
+    styleCells(summarySheet)
+
+    const dailySheet = workbook.addWorksheet("Theo ngày")
+    dailySheet.columns = [
+      { width: 16 },
+      { width: 18 },
+      { width: 38 },
+      { width: 16 },
+      { width: 14 }
+    ]
+    dailySheet.mergeCells("A1:E1")
+    dailySheet.getCell("A1").value = "BÁO CÁO HÀNG XUẤT KHO THEO NGÀY"
+    dailySheet.mergeCells("A2:E2")
+    dailySheet.getCell("A2").value = filterLabel
+    dailySheet.addRow([])
+    const dailyHeader = dailySheet.addRow([
+      "Ngày xuất",
+      "Mã hàng",
+      "Tên mặt hàng",
+      "Số lượng",
+      "Số lệnh"
+    ])
+    styleHeader(dailyHeader)
+    dailyRows.forEach((row) => {
+      dailySheet.addRow([
+        row.dateLabel,
+        row.code,
+        row.name,
+        row.quantity,
+        row.requestCount
+      ])
+    })
+    if (dailyRows.length > 0) {
+      const totalRow = dailySheet.addRow([
+        "",
+        "",
+        "TỔNG CỘNG",
+        totalQuantity,
+        requests.length
+      ])
+      styleTotal(totalRow)
+    }
+    dailySheet.views = [{ state: "frozen", ySplit: 4 }]
+    dailySheet.autoFilter = {
+      from: "A4",
+      to: `E${Math.max(4, dailySheet.rowCount)}`
+    }
+    styleTitle(dailySheet)
+    styleCells(dailySheet)
+
+    return Buffer.from(await workbook.xlsx.writeBuffer())
   }
 
   async getRequest(
