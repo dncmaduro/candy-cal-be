@@ -9,8 +9,10 @@ import {
   Post,
   Query,
   UseGuards,
-  Req
+  Req,
+  Res
 } from "@nestjs/common"
+import { Response } from "express"
 import { JwtAuthGuard } from "../auth/jwt-auth.guard"
 import { PermissionsGuard } from "../permissions/permissions.guard"
 import { DeliveredRequestsService } from "./deliveredrequests.service"
@@ -124,6 +126,44 @@ export class DeliveredRequestsController {
     )
     return res
   }
+
+  @Permissions("api.deliveredrequests.export-xlsx")
+  @Get("export/xlsx")
+  @HttpCode(HttpStatus.OK)
+  async exportRequestsXlsx(
+    @Req() req,
+    @Res() res: Response,
+    @Query("channelId") channelId?: string,
+    @Query("startDate") startDate?: string,
+    @Query("endDate") endDate?: string
+  ): Promise<void> {
+    const buffer = await this.deliveredRequestsService.exportRequestsXlsx(
+      channelId,
+      startDate,
+      endDate
+    )
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="bao-cao-xuat-kho-${Date.now()}.xlsx"`
+    )
+    res.send(buffer)
+
+    void this.systemLogsService.createSystemLog(
+      {
+        type: "delivered",
+        action: "export_xlsx",
+        entity: "delivered_request",
+        result: "success",
+        meta: { channelId, startDate, endDate }
+      },
+      req.user.userId
+    )
+  }
+
 
   @Permissions()
   @Get(":requestId")
