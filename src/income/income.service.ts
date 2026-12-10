@@ -210,6 +210,10 @@ export class IncomeService {
     }
   }
 
+  private hasTikTokSellerSku(line: Partial<XlsxIncomeData>): boolean {
+    return String(line["Seller SKU"] || "").trim().length > 0
+  }
+
   private parseTikTokOrderDate(line: Partial<XlsxIncomeData>): Date | null {
     const dateValue = [
       line["Created Time"],
@@ -1003,6 +1007,7 @@ export class IncomeService {
       const data = readData
         .slice(1)
         .filter((line) => line["Cancelation/Return Type"] !== "Cancel")
+        .filter((line) => this.hasTikTokSellerSku(line))
 
       const start = new Date(dto.date)
       start.setHours(0, 0, 0, 0)
@@ -2641,7 +2646,9 @@ export class IncomeService {
         const totalReadData = XLSX.utils.sheet_to_json(
           totalSheet
         ) as XlsxIncomeData[]
-        const importedRows = totalReadData.slice(1)
+        const importedRows = totalReadData
+          .slice(1)
+          .filter((line) => this.hasTikTokSellerSku(line))
         const validOrderDates = importedRows
           .map((line) => this.parseTikTokOrderDate(line))
           .filter((date): date is Date => date !== null)
