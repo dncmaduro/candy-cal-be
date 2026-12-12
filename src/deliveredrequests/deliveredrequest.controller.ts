@@ -105,10 +105,12 @@ export class DeliveredRequestsController {
     @Query("startDate") startDate?: string,
     @Query("endDate") endDate?: string,
     @Query("page") page = 1,
-    @Query("limit") limit = 10
+    @Query("limit") limit = 10,
+    @Query("channel") channel?: string
   ): Promise<{ requests: DeliveredRequest[]; total: number }> {
+    const selectedChannelId = channelId?.trim() || channel?.trim()
     const res = await this.deliveredRequestsService.searchRequests(
-      channelId,
+      selectedChannelId,
       startDate,
       endDate,
       page,
@@ -120,7 +122,13 @@ export class DeliveredRequestsController {
         action: "search",
         entity: "delivered_request",
         result: "success",
-        meta: { channelId, startDate, endDate, page, limit }
+        meta: {
+          channelId: selectedChannelId,
+          startDate,
+          endDate,
+          page,
+          limit
+        }
       },
       req.user.userId
     )
@@ -135,10 +143,12 @@ export class DeliveredRequestsController {
     @Res() res: Response,
     @Query("channelId") channelId?: string,
     @Query("startDate") startDate?: string,
-    @Query("endDate") endDate?: string
+    @Query("endDate") endDate?: string,
+    @Query("channel") channel?: string
   ): Promise<void> {
+    const selectedChannelId = channelId?.trim() || channel?.trim()
     const buffer = await this.deliveredRequestsService.exportRequestsXlsx(
-      channelId,
+      selectedChannelId,
       startDate,
       endDate
     )
@@ -158,7 +168,11 @@ export class DeliveredRequestsController {
         action: "export_xlsx",
         entity: "delivered_request",
         result: "success",
-        meta: { channelId, startDate, endDate }
+        meta: {
+          channelId: selectedChannelId,
+          startDate,
+          endDate
+        }
       },
       req.user.userId
     )
@@ -169,9 +183,13 @@ export class DeliveredRequestsController {
   @HttpCode(HttpStatus.OK)
   async getRequest(
     @Param("requestId") requestId: string,
-    @Query("channelId") channelId?: string
+    @Query("channelId") channelId?: string,
+    @Query("channel") channel?: string
   ): Promise<DeliveredRequest> {
-    return this.deliveredRequestsService.getRequest(requestId, channelId)
+    return this.deliveredRequestsService.getRequest(
+      requestId,
+      channelId?.trim() || channel?.trim()
+    )
   }
 
   @Permissions()

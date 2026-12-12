@@ -120,6 +120,17 @@ export class DeliveredRequestsService {
     }
   }
 
+  private getChannelFilter(channelId?: string): Record<string, string> {
+    const normalizedChannelId = channelId?.trim()
+    if (!normalizedChannelId) return {}
+
+    if (!Types.ObjectId.isValid(normalizedChannelId)) {
+      throw new BadRequestException("Channel không hợp lệ")
+    }
+
+    return { channel: normalizedChannelId }
+  }
+
   async createRequest(request: DeliveredRequestDto): Promise<DeliveredRequest> {
     const start = startOfDay(new Date(request.date))
     const end = endOfDay(new Date(request.date))
@@ -274,9 +285,7 @@ export class DeliveredRequestsService {
     limit = 10
   ): Promise<{ requests: DeliveredRequest[]; total: number }> {
     try {
-      const query: any = {}
-
-      if (channelId) query.channel = channelId
+      const query: any = { ...this.getChannelFilter(channelId) }
 
       if (startDate && endDate) {
         query.date = { $gte: new Date(startDate), $lte: new Date(endDate) }
@@ -302,6 +311,7 @@ export class DeliveredRequestsService {
       return { requests, total }
     } catch (error) {
       console.error(error)
+      if (error instanceof BadRequestException) throw error
       throw new InternalServerErrorException("Internal server error")
     }
   }
@@ -311,10 +321,8 @@ export class DeliveredRequestsService {
     startDate?: string,
     endDate?: string
   ): Promise<Buffer> {
-    const query: any = {}
+    const query: any = { ...this.getChannelFilter(channelId) }
     const dateRange = this.getExportDateRange(startDate, endDate)
-
-    if (channelId) query.channel = channelId
 
     if (dateRange.start && dateRange.end) {
       query.date = { $gte: dateRange.start, $lte: dateRange.end }
@@ -620,7 +628,10 @@ export class DeliveredRequestsService {
     try {
       if (Types.ObjectId.isValid(idOrDate)) {
         const request = await this.deliveredRequestModel
-          .findById(idOrDate)
+          .findOne({
+            _id: idOrDate,
+            ...this.getChannelFilter(channelId)
+          })
           .populate("channel")
         if (!request) throw new BadRequestException("Không tìm thấy yêu cầu")
         return request
@@ -629,8 +640,10 @@ export class DeliveredRequestsService {
       const start = startOfDay(new Date(idOrDate))
       const end = endOfDay(new Date(idOrDate))
 
-      const query: any = { date: { $gte: start, $lte: end } }
-      if (channelId) query.channel = channelId
+      const query: any = {
+        date: { $gte: start, $lte: end },
+        ...this.getChannelFilter(channelId)
+      }
 
       const request = await this.deliveredRequestModel
         .findOne(query)
