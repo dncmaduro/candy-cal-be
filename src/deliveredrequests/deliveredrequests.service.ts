@@ -19,6 +19,7 @@ type ExportAggregate = {
   itemId: string
   code: string
   name: string
+  channelName: string
   quantity: number
   requestCount: number
 }
@@ -129,6 +130,30 @@ export class DeliveredRequestsService {
     }
 
     return { channel: normalizedChannelId }
+  }
+
+  private getExportChannel(request: DeliveredRequest): {
+    id: string
+    name: string
+  } {
+    const channel = request.channel as unknown as
+      | Types.ObjectId
+      | { _id?: Types.ObjectId; name?: string }
+      | null
+      | undefined
+
+    if (!channel) {
+      return { id: "", name: "Không xác định" }
+    }
+
+    if (typeof channel === "object" && "name" in channel) {
+      return {
+        id: channel._id?.toString() || "",
+        name: channel.name || "Không xác định"
+      }
+    }
+
+    return { id: channel.toString(), name: "Không xác định" }
   }
 
   async createRequest(request: DeliveredRequestDto): Promise<DeliveredRequest> {
@@ -334,6 +359,7 @@ export class DeliveredRequestsService {
 
     const requests = await this.deliveredRequestModel
       .find(query)
+      .populate("channel", "name")
       .sort({ date: 1 })
       .lean()
       .exec()
@@ -375,6 +401,7 @@ export class DeliveredRequestsService {
         DELIVERED_REQUEST_TIME_ZONE,
         "dd/MM/yyyy"
       )
+      const channel = this.getExportChannel(request)
       const itemIdsInRequest = new Set<string>()
 
       for (const requestItem of request.items || []) {
@@ -390,17 +417,20 @@ export class DeliveredRequestsService {
         itemIdsInRequest.add(itemId)
         totalQuantity += quantity
 
-        const summary = summaryMap.get(itemId) || {
+        const summaryKey = `${channel.id}:${itemId}`
+        const summary = summaryMap.get(summaryKey) || {
           ...itemInfo,
+          channelName: channel.name,
           quantity: 0,
           requestCount: 0
         }
         summary.quantity += quantity
-        summaryMap.set(itemId, summary)
+        summaryMap.set(summaryKey, summary)
 
-        const dailyKey = `${dateKey}:${itemId}`
+        const dailyKey = `${dateKey}:${channel.id}:${itemId}`
         const daily = dailyMap.get(dailyKey) || {
           ...itemInfo,
+          channelName: channel.name,
           dateKey,
           dateLabel,
           quantity: 0,
@@ -411,22 +441,24 @@ export class DeliveredRequestsService {
       }
 
       for (const itemId of itemIdsInRequest) {
-        const summary = summaryMap.get(itemId)
+        const summary = summaryMap.get(`${channel.id}:${itemId}`)
         if (summary) summary.requestCount += 1
 
-        const daily = dailyMap.get(`${dateKey}:${itemId}`)
+        const daily = dailyMap.get(`${dateKey}:${channel.id}:${itemId}`)
         if (daily) daily.requestCount += 1
       }
     }
 
     const summaryRows = Array.from(summaryMap.values()).sort(
       (left, right) =>
+        left.channelName.localeCompare(right.channelName, "vi") ||
         left.code.localeCompare(right.code, "vi") ||
         left.name.localeCompare(right.name, "vi")
     )
     const dailyRows = Array.from(dailyMap.values()).sort(
       (left, right) =>
         left.dateKey.localeCompare(right.dateKey) ||
+        left.channelName.localeCompare(right.channelName, "vi") ||
         left.code.localeCompare(right.code, "vi") ||
         left.name.localeCompare(right.name, "vi")
     )
@@ -518,14 +550,15 @@ export class DeliveredRequestsService {
     const summarySheet = workbook.addWorksheet("Tổng hợp")
     summarySheet.columns = [
       { width: 8 },
+      { width: 24 },
       { width: 18 },
       { width: 38 },
       { width: 18 },
       { width: 14 }
     ]
-    summarySheet.mergeCells("A1:E1")
+    summarySheet.mergeCells("A1:F1")
     summarySheet.getCell("A1").value = "BÁO CÁO TỔNG HỢP HÀNG XUẤT KHO"
-    summarySheet.mergeCells("A2:E2")
+    summarySheet.mergeCells("A2:F2")
     summarySheet.getCell("A2").value = filterLabel
     summarySheet.addRow([
       "Số lệnh xuất kho",
@@ -537,6 +570,7 @@ export class DeliveredRequestsService {
     summarySheet.addRow([])
     const summaryHeader = summarySheet.addRow([
       "STT",
+      "Kênh",
       "Mã hàng",
       "Tên mặt hàng",
       "Tổng số lượng",
@@ -546,6 +580,7 @@ export class DeliveredRequestsService {
     summaryRows.forEach((row, index) => {
       summarySheet.addRow([
         index + 1,
+        row.channelName,
         row.code,
         row.name,
         row.quantity,
@@ -554,6 +589,7 @@ export class DeliveredRequestsService {
     })
     if (summaryRows.length > 0) {
       const totalRow = summarySheet.addRow([
+        "",
         "",
         "",
         "TỔNG CỘNG",
@@ -565,7 +601,7 @@ export class DeliveredRequestsService {
     summarySheet.views = [{ state: "frozen", ySplit: 5 }]
     summarySheet.autoFilter = {
       from: "A5",
-      to: `E${Math.max(5, summarySheet.rowCount)}`
+      to: `F${Math.max(5, summarySheet.rowCount)}`
     }
     styleTitle(summarySheet)
     styleCells(summarySheet)
@@ -573,18 +609,20 @@ export class DeliveredRequestsService {
     const dailySheet = workbook.addWorksheet("Theo ngày")
     dailySheet.columns = [
       { width: 16 },
+      { width: 24 },
       { width: 18 },
       { width: 38 },
       { width: 16 },
       { width: 14 }
     ]
-    dailySheet.mergeCells("A1:E1")
+    dailySheet.mergeCells("A1:F1")
     dailySheet.getCell("A1").value = "BÁO CÁO HÀNG XUẤT KHO THEO NGÀY"
-    dailySheet.mergeCells("A2:E2")
+    dailySheet.mergeCells("A2:F2")
     dailySheet.getCell("A2").value = filterLabel
     dailySheet.addRow([])
     const dailyHeader = dailySheet.addRow([
       "Ngày xuất",
+      "Kênh",
       "Mã hàng",
       "Tên mặt hàng",
       "Số lượng",
@@ -594,6 +632,7 @@ export class DeliveredRequestsService {
     dailyRows.forEach((row) => {
       dailySheet.addRow([
         row.dateLabel,
+        row.channelName,
         row.code,
         row.name,
         row.quantity,
@@ -602,6 +641,7 @@ export class DeliveredRequestsService {
     })
     if (dailyRows.length > 0) {
       const totalRow = dailySheet.addRow([
+        "",
         "",
         "",
         "TỔNG CỘNG",
@@ -613,7 +653,7 @@ export class DeliveredRequestsService {
     dailySheet.views = [{ state: "frozen", ySplit: 4 }]
     dailySheet.autoFilter = {
       from: "A4",
-      to: `E${Math.max(4, dailySheet.rowCount)}`
+      to: `F${Math.max(4, dailySheet.rowCount)}`
     }
     styleTitle(dailySheet)
     styleCells(dailySheet)
