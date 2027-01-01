@@ -151,17 +151,20 @@ export class DeliveredRequestsService {
       }
 
       // Create single storage log with all items instead of multiple logs
-      await this.storageLogsService.createRequest({
-        items: req.items.map((item) => ({
-          _id: item._id.toString(),
-          quantity: item.quantity
-        })),
-        status: "delivered",
-        date: req.date,
-        note: req.note,
-        deliveredRequestId: requestId,
-        tag
-      })
+      await this.storageLogsService.createRequest(
+        {
+          items: req.items.map((item) => ({
+            _id: item._id.toString(),
+            quantity: item.quantity
+          })),
+          status: "delivered",
+          date: req.date,
+          note: req.note,
+          deliveredRequestId: requestId,
+          tag
+        },
+        `delivered-request:${requestId}`
+      )
 
       return req
     } catch (error) {

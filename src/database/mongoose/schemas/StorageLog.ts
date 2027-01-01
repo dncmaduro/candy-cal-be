@@ -13,6 +13,7 @@ export interface StorageLog extends Document {
   date: Date
   tag?: string
   deliveredRequestId?: Types.ObjectId
+  idempotencyKey?: string
 }
 
 export interface StorageLogModel extends Model<StorageLog> {
@@ -24,6 +25,7 @@ export interface StorageLogModel extends Model<StorageLog> {
       date: Date
       tag?: string
       deliveredRequestId?: Types.ObjectId
+      idempotencyKey?: string
     }
   ): StorageLog
 }
@@ -48,5 +50,11 @@ export const StorageLogSchema = new Schema<StorageLog>({
     type: Schema.Types.ObjectId,
     ref: "DeliveredRequest",
     required: false
-  }
+  },
+  idempotencyKey: { type: String, required: false, trim: true }
 })
+
+StorageLogSchema.index(
+  { idempotencyKey: 1 },
+  { unique: true, sparse: true, name: "storagelogs_idempotency_key_unique" }
+)

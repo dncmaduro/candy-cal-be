@@ -6,6 +6,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Headers,
   Param,
   Post,
   Put,
@@ -36,9 +37,13 @@ export class StorageLogsController {
   @HttpCode(HttpStatus.CREATED)
   async createStorageLog(
     @Body() storageLog: StorageLogDto, // Expects { items: [...], status, date, note?, tag?, deliveredRequestId? }
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() req
   ): Promise<StorageLog> {
-    const created = await this.storageLogsService.createRequest(storageLog)
+    const created = await this.storageLogsService.createRequest(
+      storageLog,
+      idempotencyKey
+    )
     void this.systemLogsService.createSystemLog(
       {
         type: "storagelogs",

@@ -288,8 +288,25 @@ export class StorageLogsService {
     }
   }
 
-  async createRequest(storageLog: StorageLogDto): Promise<StorageLog> {
+  async createRequest(
+    storageLog: StorageLogDto,
+    idempotencyKey?: string
+  ): Promise<StorageLog> {
     try {
+      const normalizedIdempotencyKey = idempotencyKey?.trim()
+
+      if (!normalizedIdempotencyKey) {
+        throw new BadRequestException(
+          "Idempotency-Key là bắt buộc khi tạo giao dịch kho"
+        )
+      }
+
+      const existingLog = await this.storageLogsModel
+        .findOne({ idempotencyKey: normalizedIdempotencyKey })
+        .exec()
+
+      if (existingLog) return existingLog
+
       // Only create new format with items array
       const newStorageLog = new this.storageLogsModel({
         items: storageLog.items,
@@ -297,9 +314,26 @@ export class StorageLogsService {
         status: storageLog.status,
         date: storageLog.date,
         tag: storageLog.tag,
-        deliveredRequestId: storageLog.deliveredRequestId
+        deliveredRequestId: storageLog.deliveredRequestId,
+        idempotencyKey: normalizedIdempotencyKey
       })
-      const savedLog = await newStorageLog.save()
+      let savedLog: StorageLog
+
+      try {
+        savedLog = await newStorageLog.save()
+      } catch (error) {
+        // The unique index closes the race where two identical requests arrive
+        // before either one can observe the other's idempotency key.
+        if ((error as { code?: number })?.code === 11000) {
+          const existingLog = await this.storageLogsModel
+            .findOne({ idempotencyKey: normalizedIdempotencyKey })
+            .exec()
+
+          if (existingLog) return existingLog
+        }
+
+        throw error
+      }
 
       // Update storage items quantities
       for (const logItem of storageLog.items) {
@@ -323,6 +357,7 @@ export class StorageLogsService {
       return savedLog
     } catch (error) {
       console.error(error)
+      if (error instanceof BadRequestException) throw error
       throw new Error("Internal server error")
     }
   }
